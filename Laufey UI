@@ -136,7 +136,6 @@ end
 
 local Theme = {
 	Glass = true,
-	Shadow = true,
 	Accent = rgb(130, 100, 240),
 	Text = rgb(230, 235, 245),
 	SubText = rgb(140, 150, 170),
@@ -284,9 +283,36 @@ function Library:SetGlass(state)
 	refreshTheme()
 end
 
-function Library:SetShadow(state)
-	Theme.Shadow = state == true
-	refreshTheme()
+local function gradientColors()
+	local base = Theme.Accent
+	local h, s, v = Color3.toHSV(base)
+	local second = Color3.fromHSV((h + 0.08) % 1, math.clamp(s * 0.9, 0, 1), math.clamp(v + 0.08, 0, 1))
+	return ColorSequence.new({
+		ColorSequenceKeypoint.new(0, base),
+		ColorSequenceKeypoint.new(0.5, second),
+		ColorSequenceKeypoint.new(1, base),
+	})
+end
+
+local function spinGradient(gradient, seconds)
+	local loop = TweenService:Create(gradient, TweenInfo.new(seconds or 6, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1), { Rotation = 360 })
+	loop:Play()
+	return loop
+end
+
+local function gradientStroke(parent, thickness, transparency, seconds)
+	local stroke = new("UIStroke", {
+		Color = WHITE,
+		Thickness = thickness or 1.5,
+		Transparency = transparency or 0,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	}, parent)
+	local gradient = new("UIGradient", { Rotation = 0 }, stroke)
+	themed(stroke, function()
+		gradient.Color = gradientColors()
+	end)
+	spinGradient(gradient, seconds)
+	return stroke, gradient
 end
 
 local FontOptions = {}
@@ -672,8 +698,7 @@ local function imageView(parent, source, props)
 			end
 			if asset then
 				view.Image = asset
-				Surfaces[view] = nil
-				tween(view, { ImageTransparency = props.Transparency or 0, BackgroundTransparency = 1 }, 0.4)
+				tween(view, { ImageTransparency = props.Transparency or 0 }, 0.4)
 			else
 				fallback = drawIcon(view, "image-off", 20, Theme.SubText)
 			end
@@ -758,6 +783,30 @@ local function copyToClipboard(text)
 		return pcall(fn, text)
 	end
 	return false
+end
+
+local function hoverable(trigger, target)
+	local rest = UserInputService.MouseEnabled and 1 or 0
+	trigger.MouseEnter:Connect(function()
+		if not target:GetAttribute("Selected") then
+			setSurfaceState(target, 1)
+		end
+	end)
+	trigger.MouseLeave:Connect(function()
+		if not target:GetAttribute("Selected") then
+			setSurfaceState(target, 0)
+		end
+	end)
+	trigger.MouseButton1Down:Connect(function()
+		if not target:GetAttribute("Selected") then
+			setSurfaceState(target, 2)
+		end
+	end)
+	trigger.MouseButton1Up:Connect(function()
+		if not target:GetAttribute("Selected") then
+			setSurfaceState(target, rest)
+		end
+	end)
 end
 local toastGui, toastHolder
 local toastCount = 0
@@ -1018,6 +1067,605 @@ function Library:Notify(opts)
 	startTimer(duration)
 	return handle
 end
+local function sanitize(text)
+	return (string.gsub(tostring(text or ""), "[^%w%-_ ]", "_"))
+end
+
+local CHANGE_STYLES = {
+	added = "Success",
+	new = "Success",
+	feature = "Success",
+	improved = "Info",
+	changed = "Info",
+	updated = "Info",
+	fixed = "Warning",
+	bugfix = "Warning",
+	removed = "Danger",
+	deprecated = "Danger",
+	security = "Danger",
+}
+
+local function normalizeChange(change)
+	if type(change) == "string" then
+		return "Note", change
+	end
+	if type(change) == "table" then
+		return tostring(change.Type or change[1] or "Note"), tostring(change.Text or change.Content or change[2] or "")
+	end
+	return "Note", tostring(change)
+end
+
+local function buildChangelog(parent, entries, layoutOrder)
+	local container = new("Frame", {
+		Name = "Changelog",
+		LayoutOrder = layoutOrder or 1,
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+	}, parent)
+	vlist(container, 16)
+
+	if type(entries) ~= "table" or #entries == 0 then
+		label(container, "No changelog available", 13, Theme.SubText, false, { TextXAlignment = Enum.TextXAlignment.Center })
+		return container
+	end
+
+	for index, entry in ipairs(entries) do
+		if index > 1 then
+			new("Frame", {
+				LayoutOrder = index * 2 - 1,
+				Size = UDim2.new(1, 0, 0, 1),
+				BackgroundColor3 = WHITE,
+				BackgroundTransparency = 0.92,
+			}, container)
+		end
+		local block = new("Frame", {
+			LayoutOrder = index * 2,
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+		}, container)
+		vlist(block, 10)
+
+		local head = new("Frame", { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 26) }, block)
+		hlist(head, 8)
+		local chip = new("Frame", {
+			LayoutOrder = 1,
+			Size = UDim2.fromOffset(0, 26),
+			AutomaticSize = Enum.AutomaticSize.X,
+			BackgroundTransparency = 0,
+		}, head)
+		corner(chip, PILL)
+		pad(chip, 12, 0)
+		local version = tostring(entry.Version or "?")
+		if not string.find(string.lower(version), "^v") then
+			version = "v" .. version
+		end
+		local chipText = new("TextLabel", {
+			Size = UDim2.fromOffset(0, 26),
+			AutomaticSize = Enum.AutomaticSize.X,
+			Text = version,
+			TextSize = 12,
+		}, chip)
+		fontBind(chipText, true)
+		themed(chip, function()
+			chip.BackgroundColor3 = Theme.Accent
+			chipText.TextColor3 = onAccent()
+		end)
+		if entry.Date then
+			local dateLabel = new("TextLabel", {
+				LayoutOrder = 2,
+				Size = UDim2.fromOffset(0, 26),
+				AutomaticSize = Enum.AutomaticSize.X,
+				Text = tostring(entry.Date),
+				TextSize = 12,
+				TextColor3 = Theme.SubText,
+			}, head)
+			fontBind(dateLabel, false)
+		end
+		if index == 1 then
+			local latest = new("Frame", {
+				LayoutOrder = 3,
+				Size = UDim2.fromOffset(0, 22),
+				AutomaticSize = Enum.AutomaticSize.X,
+			}, head)
+			corner(latest, PILL)
+			pad(latest, 8, 0)
+			local ring = new("UIStroke", { Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, latest)
+			local latestText = new("TextLabel", {
+				Size = UDim2.fromOffset(0, 22),
+				AutomaticSize = Enum.AutomaticSize.X,
+				Text = "LATEST",
+				TextSize = 10,
+			}, latest)
+			fontBind(latestText, true)
+			themed(latest, function()
+				ring.Color = Theme.Accent
+				latestText.TextColor3 = Theme.Accent
+			end)
+		end
+
+		if entry.Title and tostring(entry.Title) ~= "" then
+			label(block, tostring(entry.Title), 14, Theme.Text, true, { LayoutOrder = 2 })
+		end
+
+		local list = new("Frame", {
+			LayoutOrder = 3,
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+		}, block)
+		vlist(list, 6)
+		for changeIndex, change in ipairs(entry.Changes or {}) do
+			local kind, text = normalizeChange(change)
+			local color = Theme[CHANGE_STYLES[string.lower(kind)] or "SubText"]
+			local row = new("Frame", {
+				LayoutOrder = changeIndex,
+				Size = UDim2.new(1, 0, 0, 22),
+				AutomaticSize = Enum.AutomaticSize.Y,
+			}, list)
+			local badge = new("TextLabel", {
+				Position = UDim2.fromOffset(0, 1),
+				Size = UDim2.fromOffset(74, 20),
+				Text = string.upper(kind),
+				TextSize = 10,
+				TextColor3 = color,
+				BackgroundColor3 = color,
+				BackgroundTransparency = 0.84,
+			}, row)
+			fontBind(badge, true)
+			corner(badge, PILL)
+			label(row, text, 13, Theme.Text, false, {
+				Position = UDim2.fromOffset(84, 0),
+				Size = UDim2.new(1, -84, 0, 0),
+				TextYAlignment = Enum.TextYAlignment.Center,
+			})
+		end
+	end
+	return container
+end
+
+Library.Services = {}
+
+local function getHwid()
+	local ok, value = pcall(function()
+		if typeof(gethwid) == "function" then
+			return gethwid()
+		end
+		return game:GetService("RbxAnalyticsService"):GetClientId()
+	end)
+	if ok and value and tostring(value) ~= "" then
+		return tostring(value)
+	end
+	return tostring(player.UserId)
+end
+
+local function urlEncode(text)
+	return (string.gsub(tostring(text), "[^%w%-_%.~]", function(character)
+		return string.format("%%%02X", string.byte(character))
+	end))
+end
+
+local function fetchJson(url)
+	local body = httpGet(url)
+	if not body then
+		return nil
+	end
+	local ok, data = pcall(function()
+		return HttpService:JSONDecode(body)
+	end)
+	if ok and type(data) == "table" then
+		return data, body
+	end
+	return nil, body
+end
+
+Library.Services.pandadevelopment = {
+	Name = "Panda Development",
+	Args = { "ServiceId" },
+	New = function(config)
+		local service = tostring(config.ServiceId or "")
+		return {
+			GetKeyUrl = function()
+				return config.URL or ("https://pandadevelopment.net/getkey?service=" .. urlEncode(service))
+			end,
+			Verify = function(key)
+				local data = fetchJson("https://pandadevelopment.net/v2_validation?key=" .. urlEncode(key) .. "&service=" .. urlEncode(service) .. "&hwid=" .. urlEncode(getHwid()))
+				if not data then
+					return false, "Could not reach the key server"
+				end
+				if data.V2_Authentication == "success" or data.success == true then
+					return true
+				end
+				return false, tostring(data.Note or data.message or data.reason or "Invalid key")
+			end,
+		}
+	end,
+}
+
+Library.Services.luarmor = {
+	Name = "Luarmor",
+	Args = { "ScriptId" },
+	New = function(config)
+		local api
+		local function load()
+			if api then
+				return api
+			end
+			local ok, result = pcall(function()
+				return loadstring(game:HttpGet("https://sdkapi-public.luarmor.net/library.lua"))()
+			end)
+			if ok and type(result) == "table" then
+				api = result
+				api.script_id = tostring(config.ScriptId or "")
+			end
+			return api
+		end
+		return {
+			GetKeyUrl = function()
+				return config.URL or config.Discord
+			end,
+			Verify = function(key)
+				local sdk = load()
+				if not sdk then
+					return false, "Could not load the Luarmor SDK"
+				end
+				local ok, status = pcall(sdk.check_key, key)
+				if not ok or type(status) ~= "table" then
+					return false, "Key check failed"
+				end
+				if status.code == "KEY_VALID" then
+					return true
+				end
+				return false, tostring(status.message or status.code or "Invalid key")
+			end,
+		}
+	end,
+}
+
+Library.Services.http = {
+	Name = "Key server",
+	Args = { "Url" },
+	New = function(config)
+		local field = config.SuccessField or "success"
+		local expected = config.SuccessValue
+		if expected == nil then
+			expected = true
+		end
+		return {
+			GetKeyUrl = function()
+				return config.GetKeyUrl or config.URL
+			end,
+			Verify = function(key)
+				local url = tostring(config.Url or "")
+				url = string.gsub(url, "{key}", urlEncode(key))
+				url = string.gsub(url, "{hwid}", urlEncode(getHwid()))
+				url = string.gsub(url, "{userid}", tostring(player.UserId))
+				local data, body = fetchJson(url)
+				if data then
+					if data[field] == expected then
+						return true
+					end
+					return false, tostring(data.message or data.Note or data.reason or "Invalid key")
+				end
+				if body and string.lower(trim(body)) == "true" then
+					return true
+				end
+				return false, body and "Invalid key" or "Could not reach the key server"
+			end,
+		}
+	end,
+}
+
+local function runKeyGate(name, folder, spec)
+	spec = spec or {}
+
+	local services = {}
+	for _, entry in ipairs(spec.API or {}) do
+		local kind = string.lower(tostring(entry.Type or ""))
+		if kind == "custom" and type(entry.Verify) == "function" then
+			table.insert(services, {
+				Name = entry.Name or "Custom",
+				Verify = entry.Verify,
+				GetKeyUrl = function()
+					return entry.GetKeyUrl or entry.URL
+				end,
+			})
+		elseif Library.Services[kind] then
+			local ok, made = pcall(Library.Services[kind].New, entry)
+			if ok and type(made) == "table" then
+				made.Name = entry.Name or Library.Services[kind].Name or kind
+				table.insert(services, made)
+			end
+		end
+	end
+
+	local function validate(key)
+		key = trim(key)
+		if key == "" then
+			return false, "Enter a key first"
+		end
+		if type(spec.KeyValidator) == "function" then
+			local ok, result, message = pcall(spec.KeyValidator, key)
+			if ok and result == true then
+				return true
+			end
+			return false, ok and (message or "Invalid key") or "Validator failed"
+		end
+		if spec.Key ~= nil then
+			local list = type(spec.Key) == "table" and spec.Key or { spec.Key }
+			for _, candidate in ipairs(list) do
+				if tostring(candidate) == key then
+					return true
+				end
+			end
+			return false, "Invalid key"
+		end
+		if #services > 0 then
+			local lastMessage = "Invalid key"
+			for _, service in ipairs(services) do
+				local ok, result, message = pcall(service.Verify, key)
+				if ok and result == true then
+					return true
+				end
+				if ok and message then
+					lastMessage = tostring(message)
+				end
+			end
+			return false, lastMessage
+		end
+		return false, "Key system is not configured"
+	end
+
+	local function savePath()
+		return ROOT_FOLDER .. "/" .. sanitize(folder) .. "/" .. hashString(getHwid()) .. ".key"
+	end
+
+	if spec.SaveKey and canFiles() then
+		local path = savePath()
+		local okRead, saved = pcall(function()
+			if isfile(path) then
+				return readfile(path)
+			end
+			return nil
+		end)
+		if okRead and saved and trim(saved) ~= "" then
+			if validate(saved) then
+				return true, trim(saved)
+			end
+		end
+	end
+
+	local finished = Instance.new("BindableEvent")
+	local resultOk, resultKey = false, nil
+	local busy = false
+
+	local gui = new("ScreenGui", {
+		Name = "LaufeyKey_" .. name,
+		ResetOnSpawn = false,
+		IgnoreGuiInset = true,
+		DisplayOrder = 200,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	}, nil)
+	gui.Parent = player:WaitForChild("PlayerGui")
+
+	local blur = new("BlurEffect", { Name = "LaufeyKeyBlur_" .. name, Size = 0 }, Lighting)
+	tween(blur, { Size = 14 }, 0.4)
+	local dim = new("Frame", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.new(0, 0, 0),
+		BackgroundTransparency = 1,
+	}, gui)
+	tween(dim, { BackgroundTransparency = 0.45 }, 0.3)
+
+	local card = new("CanvasGroup", {
+		Name = "KeyCard",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(math.min(tonumber(spec.Width) or 420, viewport().X - 32), 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		GroupTransparency = 1,
+	}, gui)
+	bindSurface(card, "window")
+	corner(card, Radius.window)
+	gradientStroke(card, 1.5, 0.15, 6)
+	local cardScale = new("UIScale", { Scale = 0.94 }, card)
+	tween(card, { GroupTransparency = 0 }, 0.3)
+	tween(cardScale, { Scale = 1 }, 0.4)
+
+	local body = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, card)
+	pad(body, 24, 22)
+	vlist(body, 14)
+
+	local order = 0
+	local function nextSlot()
+		order = order + 1
+		return order
+	end
+
+	local thumbnail = type(spec.Thumbnail) == "table" and spec.Thumbnail or nil
+	if thumbnail then
+		local holder = new("Frame", { LayoutOrder = nextSlot(), Size = UDim2.new(1, 0, 0, tonumber(thumbnail.Height) or 120) }, body)
+		imageView(holder, thumbnail.Image, { Radius = 14 })
+		if thumbnail.Title then
+			label(body, tostring(thumbnail.Title), 14, Theme.Text, true, { LayoutOrder = nextSlot() })
+		end
+	end
+
+	local headerRow = new("Frame", { LayoutOrder = nextSlot(), Size = UDim2.new(1, 0, 0, 40) }, body)
+	local badge = new("Frame", { Size = UDim2.fromOffset(40, 40), BackgroundTransparency = 0 }, headerRow)
+	corner(badge, PILL)
+	local badgeIcon = drawIcon(badge, "key-round", 20, Theme.Accent)
+	themed(badge, function()
+		badge.BackgroundColor3 = Theme.Accent
+		badge.BackgroundTransparency = 0.82
+		badgeIcon:SetColor(Theme.Accent, 0)
+	end)
+	oneLine(headerRow, spec.Title or "Key required", 18, Theme.Text, true, {
+		Position = UDim2.fromOffset(52, 0),
+		Size = UDim2.new(1, -92, 1, 0),
+	})
+
+	local closeButton = new("TextButton", {
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -16, 0, 16),
+		Size = UDim2.fromOffset(30, 30),
+		ZIndex = 5,
+	}, card)
+	bindSurface(closeButton, "field")
+	corner(closeButton, PILL)
+	hoverable(closeButton, closeButton)
+	drawIcon(closeButton, "x", 14, Theme.SubText)
+
+	if (spec.Note or "") ~= "" then
+		label(body, tostring(spec.Note), 13, Theme.SubText, false, { LayoutOrder = nextSlot(), RichText = true })
+	end
+
+	local field = new("Frame", { LayoutOrder = nextSlot(), Size = UDim2.new(1, 0, 0, 46) }, body)
+	bindSurface(field, "field")
+	corner(field, Radius.field)
+	local focusRing = new("UIStroke", { Thickness = 1.5, Transparency = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, field)
+	themed(field, function()
+		focusRing.Color = Theme.Accent
+	end)
+	local keyBox = new("TextBox", {
+		Position = UDim2.fromOffset(14, 0),
+		Size = UDim2.new(1, -28, 1, 0),
+		Text = "",
+		PlaceholderText = tostring(spec.Placeholder or "Enter your key"),
+		PlaceholderColor3 = Theme.SubText,
+		TextColor3 = Theme.Text,
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ClearTextOnFocus = false,
+	}, field)
+	fontBind(keyBox, false)
+	keyBox.Focused:Connect(function()
+		tween(focusRing, { Transparency = 0 }, 0.15)
+	end)
+	keyBox.FocusLost:Connect(function()
+		tween(focusRing, { Transparency = 1 }, 0.15)
+	end)
+
+	local status = label(body, "", 12, Theme.Danger, false, { LayoutOrder = nextSlot(), Visible = false })
+	local function setStatus(text, tone)
+		status.Text = text or ""
+		status.Visible = (text or "") ~= ""
+		status.TextColor3 = tone == "success" and Theme.Success or (tone == "info" and Theme.SubText or Theme.Danger)
+	end
+
+	local actions = new("Frame", { LayoutOrder = nextSlot(), Size = UDim2.new(1, 0, 0, 40) }, body)
+	hlist(actions, 8, nil, Enum.HorizontalAlignment.Right)
+
+	local function actionButton(text, slot, primary)
+		local button = new("TextButton", {
+			LayoutOrder = slot,
+			Size = UDim2.fromOffset(0, 40),
+			AutomaticSize = Enum.AutomaticSize.X,
+			Text = text,
+			TextSize = 13,
+			TextColor3 = Theme.Text,
+		}, actions)
+		fontBind(button, true)
+		pad(button, 18, 0)
+		corner(button, PILL)
+		if primary then
+			themed(button, function()
+				button.BackgroundColor3 = Theme.Accent
+				button.BackgroundTransparency = 0
+				button.TextColor3 = onAccent()
+			end)
+		else
+			bindSurface(button, "field")
+			hoverable(button, button)
+		end
+		return button
+	end
+
+	local links = {}
+	if spec.URL and tostring(spec.URL) ~= "" then
+		table.insert(links, { Text = "Get key", Url = tostring(spec.URL) })
+	end
+	for _, service in ipairs(services) do
+		if service.GetKeyUrl then
+			local ok, url = pcall(service.GetKeyUrl)
+			if ok and url and tostring(url) ~= "" then
+				table.insert(links, { Text = (#services > 1 or #links > 0) and (service.Name .. " key") or "Get key", Url = tostring(url) })
+			end
+		end
+	end
+	for index, link in ipairs(links) do
+		local button = actionButton(link.Text, index, false)
+		button.Activated:Connect(function()
+			copyToClipboard(link.Url)
+			setStatus("Link copied to clipboard", "info")
+		end)
+	end
+	local verify = actionButton("Verify", 50, true)
+
+	local function close(ok, key)
+		if resultKey ~= nil or not gui.Parent then
+			return
+		end
+		resultOk, resultKey = ok, key or ""
+		tween(card, { GroupTransparency = 1 }, 0.25)
+		tween(cardScale, { Scale = 0.94 }, 0.25)
+		tween(dim, { BackgroundTransparency = 1 }, 0.25)
+		tween(blur, { Size = 0 }, 0.3)
+		task.delay(0.32, function()
+			gui:Destroy()
+			blur:Destroy()
+			finished:Fire()
+		end)
+	end
+
+	local function submit()
+		if busy then
+			return
+		end
+		busy = true
+		verify.Text = "Checking..."
+		setStatus("", nil)
+		local typed = trim(keyBox.Text)
+		task.spawn(function()
+			local ok, message = validate(typed)
+			busy = false
+			if not gui.Parent then
+				return
+			end
+			verify.Text = "Verify"
+			if ok then
+				if spec.SaveKey and canFiles() then
+					pcall(function()
+						ensureFolder(ROOT_FOLDER)
+						ensureFolder(ROOT_FOLDER .. "/" .. sanitize(folder))
+						writefile(savePath(), typed)
+					end)
+				end
+				setStatus("Key accepted", "success")
+				task.wait(0.5)
+				close(true, typed)
+			else
+				setStatus(message or "Invalid key", "error")
+			end
+		end)
+	end
+	verify.Activated:Connect(submit)
+	keyBox.FocusLost:Connect(function(enter)
+		if enter then
+			submit()
+		end
+	end)
+	closeButton.Activated:Connect(function()
+		if not busy then
+			close(false, "")
+		end
+	end)
+
+	finished.Event:Wait()
+	finished:Destroy()
+	if not resultOk then
+		fire(spec.OnCancel)
+	end
+	return resultOk, resultKey
+end
 local function norm(opts)
 	if type(opts) == "string" then
 		return { Name = opts }
@@ -1038,30 +1686,6 @@ local function put(inst, props, animate, time)
 			inst[key] = value
 		end
 	end
-end
-
-local function hoverable(trigger, target)
-	local rest = UserInputService.MouseEnabled and 1 or 0
-	trigger.MouseEnter:Connect(function()
-		if not target:GetAttribute("Selected") then
-			setSurfaceState(target, 1)
-		end
-	end)
-	trigger.MouseLeave:Connect(function()
-		if not target:GetAttribute("Selected") then
-			setSurfaceState(target, 0)
-		end
-	end)
-	trigger.MouseButton1Down:Connect(function()
-		if not target:GetAttribute("Selected") then
-			setSurfaceState(target, 2)
-		end
-	end)
-	trigger.MouseButton1Up:Connect(function()
-		if not target:GetAttribute("Selected") then
-			setSurfaceState(target, rest)
-		end
-	end)
 end
 
 local function makeRow(window, ctx, opts, cfg)
@@ -2222,6 +2846,30 @@ function attachComponents(target, window, ctx)
 		return obj
 	end
 
+	function target:CreateChangelog(opts)
+		opts = norm(opts)
+		local r = makeRow(window, ctx, opts, { Name = "Changelog", Reserve = 0 })
+		local obj = { Type = "Changelog", Entries = opts.Entries or opts.Changelog or {} }
+		r.Extra.Visible = true
+		r.Extra.AutomaticSize = Enum.AutomaticSize.Y
+		local view
+		local function render()
+			if view then
+				view:Destroy()
+			end
+			view = buildChangelog(r.Extra, obj.Entries, 1)
+		end
+		function obj:Get()
+			return obj.Entries
+		end
+		function obj:Set(entries)
+			obj.Entries = type(entries) == "table" and entries or {}
+			render()
+		end
+		render()
+		return finish(window, ctx, opts, obj, r)
+	end
+
 	function target:CreateCodeBlock(opts)
 		opts = norm(opts)
 		local r = makeRow(window, ctx, opts, { Name = "CodeBlock", Reserve = 48 })
@@ -2249,8 +2897,7 @@ function attachComponents(target, window, ctx)
 			Size = UDim2.fromScale(1, 1),
 			CanvasSize = UDim2.new(),
 			AutomaticCanvasSize = Enum.AutomaticSize.XY,
-			ScrollBarThickness = 3,
-			ScrollBarImageColor3 = Theme.Outline,
+			ScrollBarThickness = 0,
 			ScrollingDirection = Enum.ScrollingDirection.XY,
 		}, frame)
 		pad(scroll, 12, 10)
@@ -2310,8 +2957,7 @@ function attachComponents(target, window, ctx)
 			Size = UDim2.fromScale(1, 1),
 			CanvasSize = UDim2.new(),
 			AutomaticCanvasSize = Enum.AutomaticSize.Y,
-			ScrollBarThickness = 3,
-			ScrollBarImageColor3 = Theme.Outline,
+			ScrollBarThickness = 0,
 			ScrollingDirection = Enum.ScrollingDirection.Y,
 		}, frame)
 		pad(scroll, 12, 10)
@@ -2396,11 +3042,12 @@ local function buildSettingsTab(window, opts)
 		end,
 	})
 	ui:CreateToggle({
-		Name = "Window shadow",
-		Default = Theme.Shadow,
-		Flag = "Laufey.Shadow",
+		Name = "3D mode",
+		Description = "Float the window in the world in front of the camera",
+		Default = window.Mode3D == true,
+		Flag = "Laufey.Mode3D",
 		Callback = function(value)
-			Library:SetShadow(value)
+			window:Set3D(value)
 		end,
 	})
 	ui:CreateColorPicker({
@@ -2498,6 +3145,16 @@ local function buildSettingsTab(window, opts)
 	})
 
 	local control = tab:CreateSection({ Name = "Interface control" })
+	if window.Changelog then
+		control:CreateButton({
+			Name = "View changelog",
+			Description = "See what changed in recent versions",
+			Icon = "scroll-text",
+			Callback = function()
+				window:OpenChangelog()
+			end,
+		})
+	end
 	control:CreateButton({
 		Name = "Unload interface",
 		Description = "Removes this window and stops its connections",
@@ -2508,10 +3165,6 @@ local function buildSettingsTab(window, opts)
 	})
 	return tab
 end
-local function sanitize(text)
-	return (string.gsub(tostring(text or ""), "[^%w%-_ ]", "_"))
-end
-
 local function serializeValue(value)
 	if typeof(value) == "Color3" then
 		return { __t = "Color3", hex = hexOf(value) }
@@ -2543,8 +3196,23 @@ function Library:CreateWindow(options)
 		end)
 	end
 
+	local keyFolder = options.Folder or options.ConfigFolder or name
+	local gateKey
+	if options.KeySystem then
+		local accepted, key = runKeyGate(name, keyFolder, options.KeySystem)
+		if not accepted then
+			if options.KeySystem.ErrorOnCancel == false then
+				return nil
+			end
+			error("Laufey UI: the key window was closed", 0)
+		end
+		gateKey = key
+		fire(options.KeySystem.Callback, key)
+	end
+
 	local window = {
 		Name = name,
+		Key = gateKey,
 		Tabs = {},
 		TabList = {},
 		Flags = {},
@@ -2573,9 +3241,6 @@ function Library:CreateWindow(options)
 	end
 	if options.Glass ~= nil then
 		Library:SetGlass(options.Glass)
-	end
-	if options.Shadow ~= nil then
-		Library:SetShadow(options.Shadow)
 	end
 	if options.Font then
 		Library:SetFont(options.Font)
@@ -2634,25 +3299,6 @@ function Library:CreateWindow(options)
 	}, gui)
 	local scale = new("UIScale", { Scale = fitScale() * 0.94 }, root)
 
-	local shadows = {}
-	for index = 1, 3 do
-		local shadow = new("Frame", {
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.fromScale(0.5, 0.5),
-			Size = UDim2.new(1, index * 14, 1, index * 14),
-			BackgroundColor3 = Color3.new(0, 0, 0),
-			BackgroundTransparency = 1,
-			ZIndex = 0,
-		}, root)
-		corner(shadow, Radius.window + index * 7)
-		shadows[index] = { Frame = shadow, Alpha = ({ 0.84, 0.91, 0.96 })[index] }
-	end
-	themed(root, function()
-		for _, shadow in ipairs(shadows) do
-			shadow.Frame.Visible = Theme.Shadow
-		end
-	end)
-
 	local frame = new("CanvasGroup", {
 		Name = "Window",
 		Size = UDim2.fromScale(1, 1),
@@ -2660,7 +3306,7 @@ function Library:CreateWindow(options)
 	}, root)
 	bindSurface(frame, "window")
 	corner(frame, Radius.window)
-	strokeOn(frame, "window", 1.5)
+	gradientStroke(frame, 1.5, 0.1, 6)
 
 	local backgroundView
 	function window:SetBackground(source, transparency)
@@ -2741,15 +3387,39 @@ function Library:CreateWindow(options)
 		Visible = subtitle ~= nil,
 	})
 
-	local tabScroll = new("ScrollingFrame", {
-		Name = "Tabs",
+	local tabHolder = new("Frame", {
+		Name = "TabHolder",
 		Position = UDim2.fromOffset(0, 68),
 		Size = UDim2.new(1, 0, 1, -(68 + PROFILE_H)),
+		ClipsDescendants = true,
+	}, sidebar)
+	local indicator = new("Frame", {
+		Name = "Indicator",
+		Size = UDim2.fromOffset(0, 42),
+		Visible = false,
+		ZIndex = 1,
+	}, tabHolder)
+	bindSurface(indicator, "pill")
+	corner(indicator, PILL)
+	local indicatorBar = new("Frame", {
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 7, 0.5, 0),
+		Size = UDim2.fromOffset(3, 18),
+		BackgroundTransparency = 0,
+	}, indicator)
+	corner(indicatorBar, PILL)
+	themed(indicatorBar, function()
+		indicatorBar.BackgroundColor3 = Theme.Accent
+	end)
+	local tabScroll = new("ScrollingFrame", {
+		Name = "Tabs",
+		Size = UDim2.fromScale(1, 1),
 		CanvasSize = UDim2.new(),
 		AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		ScrollBarThickness = 0,
 		ScrollingDirection = Enum.ScrollingDirection.Y,
-	}, sidebar)
+		ZIndex = 2,
+	}, tabHolder)
 	pad(tabScroll, 12, 4, 12, 8)
 	vlist(tabScroll, 4)
 
@@ -2800,25 +3470,48 @@ function Library:CreateWindow(options)
 
 	local lockOn, lockOff
 
-	-- window state ----------------------------------------------------
 	local currentTab
 
 	local function paintNav(tab, hover)
 		local active = currentTab == tab
-		if active then
-			setSurfaceState(tab.Nav, 0)
-		elseif hover then
-			setSurfaceState(tab.Nav, 1)
-		else
-			tween(tab.Nav, { BackgroundTransparency = 1 }, 0.15)
-		end
+		tween(tab.Nav, { BackgroundTransparency = (hover and not active) and 0.93 or 1 }, 0.15)
 		tab.NavLabel.TextColor3 = active and Theme.Text or Theme.SubText
 		if tab.NavIcon then
 			tab.NavIcon:SetColor(active and Theme.Accent or Theme.SubText, 0.15)
 		end
 	end
 
-	-- modal helper ----------------------------------------------------
+	local function moveIndicator(animate)
+		local tab = currentTab
+		if not tab or not tab.Nav.Parent then
+			indicator.Visible = false
+			return
+		end
+		local size = tab.Nav.AbsoluteSize
+		if size.X <= 0 then
+			return
+		end
+		local s = scale.Scale
+		local origin = tabHolder.AbsolutePosition
+		local position = tab.Nav.AbsolutePosition
+		local goalPosition = UDim2.fromOffset((position.X - origin.X) / s, (position.Y - origin.Y) / s)
+		local goalSize = UDim2.fromOffset(size.X / s, size.Y / s)
+		if not indicator.Visible then
+			indicator.Position, indicator.Size = goalPosition, goalSize
+			indicator.Visible = true
+		elseif animate then
+			tween(indicator, { Position = goalPosition, Size = goalSize }, 0.38)
+		else
+			indicator.Position, indicator.Size = goalPosition, goalSize
+		end
+	end
+	tabScroll:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+		moveIndicator(false)
+	end)
+	tabScroll:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		moveIndicator(false)
+	end)
+
 	local function closeTopModal()
 		local top = window.ModalStack[#window.ModalStack]
 		if top then
@@ -2990,8 +3683,7 @@ function Library:CreateWindow(options)
 			Size = UDim2.new(1, 0, 0, listHeight),
 			CanvasSize = UDim2.new(),
 			AutomaticCanvasSize = Enum.AutomaticSize.Y,
-			ScrollBarThickness = 3,
-			ScrollBarImageColor3 = Theme.Outline,
+			ScrollBarThickness = 0,
 			ScrollingDirection = Enum.ScrollingDirection.Y,
 		}, card)
 		vlist(list, 4)
@@ -3075,7 +3767,6 @@ function Library:CreateWindow(options)
 		return modal
 	end
 
-	-- registry, locks, requirements ----------------------------------
 	function window:_Register(ctx, opts, obj, frameInstance)
 		window.RegistryCounter = window.RegistryCounter + 1
 		local entry = {
@@ -3233,10 +3924,33 @@ function Library:CreateWindow(options)
 		end
 	end
 
-	-- slider drag -----------------------------------------------------
+	local PPS = tonumber(options.PixelsPerStud) or 100
+	local panelDistance = tonumber(options.PanelDistance) or 5
+	local panel, surface3D, panelCF, panelConnection
+	window.Mode3D = false
+
+	local function pointerPosition(input)
+		if window.Mode3D and panel then
+			local cam = workspace.CurrentCamera
+			if cam then
+				local ray = cam:ScreenPointToRay(input.Position.X, input.Position.Y)
+				local normal = panel.CFrame.LookVector
+				local denominator = ray.Direction:Dot(normal)
+				if math.abs(denominator) > 1e-4 then
+					local distance = (panel.Position - ray.Origin):Dot(normal) / denominator
+					local hit = ray.Origin + ray.Direction * distance
+					local localPoint = panel.CFrame:PointToObjectSpace(hit)
+					local size = panel.Size
+					return Vector2.new((0.5 - localPoint.X / size.X) * size.X * PPS, (0.5 - localPoint.Y / size.Y) * size.Y * PPS)
+				end
+			end
+		end
+		return Vector2.new(input.Position.X, input.Position.Y)
+	end
+
 	local activeDrag
 	local function ratioFrom(track, input)
-		return math.clamp((input.Position.X - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+		return math.clamp((pointerPosition(input).X - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
 	end
 	function window:_Drag(hit, track, scroll, onChange, onEnd)
 		hit.InputBegan:Connect(function(input)
@@ -3267,16 +3981,17 @@ function Library:CreateWindow(options)
 		end
 	end)
 
-	-- window drag / resize --------------------------------------------
-	local dragging, dragStart, startCenter
+	local smooth = options.Smooth ~= false
+	local dragging, dragStart, startCenter, targetCenter, smoothCenter
 	local function attachDrag(handle)
 		handle.InputBegan:Connect(function(input)
-			if window.DragLocked or not isPress(input) then
+			if window.DragLocked or window.Mode3D or not isPress(input) then
 				return
 			end
 			dragging = true
 			dragStart = input.Position
 			startCenter = root.AbsolutePosition + root.AbsoluteSize / 2
+			smoothCenter = startCenter
 		end)
 	end
 	attachDrag(headerDrag)
@@ -3302,7 +4017,7 @@ function Library:CreateWindow(options)
 	end
 	local resizing, resizeStart, startW, startH, startTopLeft
 	grip.InputBegan:Connect(function(input)
-		if window.DragLocked or not isPress(input) then
+		if window.DragLocked or window.Mode3D or not isPress(input) then
 			return
 		end
 		resizing = true
@@ -3321,7 +4036,11 @@ function Library:CreateWindow(options)
 			local half = root.AbsoluteSize / 2
 			local cx = math.clamp(startCenter.X + delta.X, 80 - half.X, vp.X - 80 + half.X)
 			local cy = math.clamp(startCenter.Y + delta.Y, half.Y, vp.Y - 48 + half.Y)
-			root.Position = UDim2.fromOffset(cx, cy)
+			if smooth then
+				targetCenter = Vector2.new(cx, cy)
+			else
+				root.Position = UDim2.fromOffset(cx, cy)
+			end
 		elseif resizing then
 			local delta = input.Position - resizeStart
 			local s = scale.Scale
@@ -3339,8 +4058,17 @@ function Library:CreateWindow(options)
 			resizing = false
 		end
 	end)
+	window:_Link(RunService.RenderStepped, function(dt)
+		if smooth and targetCenter and smoothCenter then
+			smoothCenter = smoothCenter:Lerp(targetCenter, 1 - math.exp(-dt * 24))
+			root.Position = UDim2.fromOffset(smoothCenter.X, smoothCenter.Y)
+			if not dragging and (smoothCenter - targetCenter).Magnitude < 0.4 then
+				root.Position = UDim2.fromOffset(targetCenter.X, targetCenter.Y)
+				targetCenter = nil
+			end
+		end
+	end)
 
-	-- visibility ------------------------------------------------------
 	function window:SetVisible(state)
 		state = state == true
 		if window.Visible == state and root.Visible == state then
@@ -3352,15 +4080,9 @@ function Library:CreateWindow(options)
 			root.Visible = true
 			tween(frame, { GroupTransparency = 0 }, 0.3)
 			tween(scale, { Scale = fit }, 0.35)
-			for _, shadow in ipairs(shadows) do
-				tween(shadow.Frame, { BackgroundTransparency = shadow.Alpha }, 0.3)
-			end
 		else
 			tween(frame, { GroupTransparency = 1 }, 0.2)
 			tween(scale, { Scale = fit * 0.94 }, 0.2)
-			for _, shadow in ipairs(shadows) do
-				tween(shadow.Frame, { BackgroundTransparency = 1 }, 0.2)
-			end
 			task.delay(0.22, function()
 				if not window.Visible then
 					root.Visible = false
@@ -3383,7 +4105,6 @@ function Library:CreateWindow(options)
 	end
 	window.Minimize = window.Hide
 
-	-- tabs ------------------------------------------------------------
 	local function selectTab(tab)
 		if currentTab == tab then
 			return
@@ -3404,10 +4125,14 @@ function Library:CreateWindow(options)
 		tab.PageToken = tab.PageToken + 1
 		tab.Page.Visible = true
 		tab.Page.GroupTransparency = 1
-		tween(tab.Page, { GroupTransparency = 0 }, 0.25)
+		tab.Page.Position = UDim2.fromOffset(0, 16)
+		tween(tab.Page, { GroupTransparency = 0, Position = UDim2.fromOffset(0, 0) }, 0.32)
 		pageTitle.Text = tab.Name
 		pageSubtitle.Text = tab.Description or ""
 		paintNav(tab)
+		task.defer(function()
+			moveIndicator(true)
+		end)
 	end
 
 	function window:CreateTab(opts)
@@ -3425,7 +4150,7 @@ function Library:CreateWindow(options)
 			LayoutOrder = #window.TabList + 1 + (opts.Order or 0) * 1000,
 			Size = UDim2.new(1, 0, 0, 42),
 		}, tabScroll)
-		bindSurface(nav, "pill")
+		nav.BackgroundColor3 = WHITE
 		corner(nav, PILL)
 		tab.Nav = nav
 		local textLeft = 16
@@ -3453,8 +4178,7 @@ function Library:CreateWindow(options)
 			Size = UDim2.fromScale(1, 1),
 			CanvasSize = UDim2.new(),
 			AutomaticCanvasSize = Enum.AutomaticSize.Y,
-			ScrollBarThickness = 3,
-			ScrollBarImageColor3 = Theme.Outline,
+			ScrollBarThickness = 0,
 			ScrollingDirection = Enum.ScrollingDirection.Y,
 		}, page)
 		pad(scroll, 20, 16, 20, 24)
@@ -3522,6 +4246,9 @@ function Library:CreateWindow(options)
 		if #window.TabList == 1 then
 			selectTab(tab)
 		end
+		task.delay(0.15, function()
+			moveIndicator(false)
+		end)
 		return tab
 	end
 
@@ -3548,7 +4275,6 @@ function Library:CreateWindow(options)
 		return window.Tabs[tabName]
 	end
 
-	-- search ----------------------------------------------------------
 	local function jumpTo(entry)
 		if not entry.Frame or not entry.Frame.Parent then
 			return
@@ -3609,8 +4335,7 @@ function Library:CreateWindow(options)
 			Size = UDim2.new(1, 0, 0, 280),
 			CanvasSize = UDim2.new(),
 			AutomaticCanvasSize = Enum.AutomaticSize.Y,
-			ScrollBarThickness = 3,
-			ScrollBarImageColor3 = Theme.Outline,
+			ScrollBarThickness = 0,
 			ScrollingDirection = Enum.ScrollingDirection.Y,
 		}, card)
 		vlist(results, 4)
@@ -3662,7 +4387,6 @@ function Library:CreateWindow(options)
 		return modal
 	end
 
-	-- config ----------------------------------------------------------
 	local function configPath(configName)
 		return ROOT_FOLDER .. "/" .. sanitize(window.ConfigFolder) .. "/" .. sanitize(configName) .. ".json"
 	end
@@ -3744,40 +4468,43 @@ function Library:CreateWindow(options)
 		return false, "Config not found"
 	end
 
-	-- toolbar ---------------------------------------------------------
-	local order = 0
-	local function nextTool()
-		order = order + 1
-		return order
-	end
-
 	if options.ShowSearch ~= false then
-		toolButton(nextTool(), "search", function()
+		toolButton(1, "search", function()
 			window:OpenSearch()
 		end)
 	end
+	local changelogButton = toolButton(2, "scroll-text", function()
+		window:OpenChangelog()
+	end)
+	changelogButton.Visible = false
+	window.ChangelogButton = changelogButton
 	if options.OnRefresh or options.ShowRefresh then
-		local _, refreshIcon = toolButton(nextTool(), "refresh-cw", function()
+		local _, refreshIcon = toolButton(3, "refresh-cw", function()
 			window:Refresh()
 		end)
 		window.RefreshIcon = refreshIcon
 	end
+	if options.Show3D then
+		toolButton(4, "box", function()
+			window:Set3D(not window.Mode3D)
+		end)
+	end
 	if options.ShowLock then
 		local lockButton
-		lockButton = toolButton(nextTool(), "lock-open", function()
+		lockButton = toolButton(5, "lock-open", function()
 			window:LockAll(not window.GlobalLocked, options.LockReason or "Interface locked")
 		end)
 		lockOff = { Holder = lockButton:FindFirstChild("Icon") }
 		lockOn = drawIcon(lockButton, "lock", 18, Theme.Warning)
 		lockOn.Holder.Visible = false
 	end
-	toolButton(nextTool(), "minus", function()
+	toolButton(6, "minus", function()
 		window:Hide()
 		if not window.Fab and window.Keybind then
 			Library:Notify({ Title = title, Content = "Press " .. window.Keybind.Name .. " to open again", Type = "info", Duration = 3 })
 		end
 	end)
-	toolButton(nextTool(), "x", function()
+	toolButton(7, "x", function()
 		if options.ConfirmClose == false then
 			window:Destroy()
 		else
@@ -3795,6 +4522,92 @@ function Library:CreateWindow(options)
 		end
 	end)
 
+	local function seenPath()
+		return ROOT_FOLDER .. "/" .. sanitize(window.ConfigFolder) .. "/changelog.json"
+	end
+	local function readSeen()
+		if not canFiles() then
+			return nil
+		end
+		local ok, value = pcall(function()
+			if isfile(seenPath()) then
+				local data = HttpService:JSONDecode(readfile(seenPath()))
+				return data.seen
+			end
+			return nil
+		end)
+		return ok and value or nil
+	end
+	local function writeSeen(version)
+		if not canFiles() then
+			return
+		end
+		pcall(function()
+			ensureFolder(ROOT_FOLDER)
+			ensureFolder(ROOT_FOLDER .. "/" .. sanitize(window.ConfigFolder))
+			writefile(seenPath(), HttpService:JSONEncode({ seen = version }))
+		end)
+	end
+
+	function window:SetChangelog(entries, spec)
+		spec = spec or {}
+		window.Changelog = (type(entries) == "table" and #entries > 0) and entries or nil
+		window.ChangelogButton.Visible = window.Changelog ~= nil
+		if window.Changelog and spec.AutoShow ~= false and options.ChangelogAutoShow ~= false then
+			local latest = tostring(window.Changelog[1].Version or "")
+			if latest ~= "" and readSeen() ~= latest then
+				task.delay(spec.Delay or 1.4, function()
+					if not window.Destroyed and window.Visible and #window.ModalStack == 0 then
+						window:OpenChangelog()
+					end
+				end)
+			end
+		end
+	end
+
+	function window:OpenChangelog()
+		local entries = window.Changelog
+		if not entries then
+			return
+		end
+		local modal = openModal(470)
+		local card = modal.Card
+		pad(card, 20, 20)
+		vlist(card, 14)
+		local head = new("Frame", { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 40) }, card)
+		local badge = new("Frame", { Size = UDim2.fromOffset(40, 40), BackgroundTransparency = 0 }, head)
+		corner(badge, PILL)
+		local badgeIcon = drawIcon(badge, "scroll-text", 20, Theme.Accent)
+		themed(badge, function()
+			badge.BackgroundColor3 = Theme.Accent
+			badge.BackgroundTransparency = 0.82
+			badgeIcon:SetColor(Theme.Accent, 0)
+		end)
+		oneLine(head, "What's new", 17, Theme.Text, true, {
+			Position = UDim2.fromOffset(52, 2),
+			Size = UDim2.new(1, -52, 0, 20),
+		})
+		oneLine(head, title, 12, Theme.SubText, false, {
+			Position = UDim2.fromOffset(52, 22),
+			Size = UDim2.new(1, -52, 0, 16),
+		})
+		local scroll = new("ScrollingFrame", {
+			LayoutOrder = 2,
+			Size = UDim2.new(1, 0, 0, math.max(120, math.min(320, window.Height - 210))),
+			CanvasSize = UDim2.new(),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			ScrollBarThickness = 0,
+			ScrollingDirection = Enum.ScrollingDirection.Y,
+		}, card)
+		buildChangelog(scroll, entries, 1)
+		local actions = new("Frame", { LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 38) }, card)
+		hlist(actions, 8, nil, Enum.HorizontalAlignment.Right)
+		local close = pillButton(actions, "Got it", 1, true)
+		close.Activated:Connect(modal.Close)
+		writeSeen(tostring(entries[1].Version or ""))
+		return modal
+	end
+
 	function window:Refresh()
 		if window.RefreshIcon then
 			local holder = window.RefreshIcon.Holder
@@ -3804,7 +4617,6 @@ function Library:CreateWindow(options)
 		fire(options.OnRefresh, window)
 	end
 
-	-- profile ---------------------------------------------------------
 	local profileName, userHidden
 	if showUser then
 		local info = type(options.UserInfo) == "table" and options.UserInfo or {}
@@ -3870,7 +4682,6 @@ function Library:CreateWindow(options)
 		function window:SetUserHidden() end
 	end
 
-	-- misc API --------------------------------------------------------
 	function window:Notify(spec)
 		return Library:Notify(spec)
 	end
@@ -3910,7 +4721,91 @@ function Library:CreateWindow(options)
 		table.insert(window.DestroyCallbacks, callback)
 	end
 
-	-- floating toggle button -----------------------------------------
+	function window:Set3D(state)
+		state = state == true
+		if state == window.Mode3D then
+			return
+		end
+		window.Mode3D = state
+		local cam = workspace.CurrentCamera
+		if state then
+			panel = new("Part", {
+				Name = "LaufeyPanel_" .. name,
+				Anchored = true,
+				CanCollide = false,
+				CanTouch = false,
+				CanQuery = true,
+				CastShadow = false,
+				Transparency = 1,
+				Size = Vector3.new(window.Width / PPS, window.Height / PPS, 0.05),
+			}, workspace)
+			surface3D = new("SurfaceGui", {
+				Name = "LaufeySurface_" .. name,
+				Adornee = panel,
+				Face = Enum.NormalId.Front,
+				SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud,
+				PixelsPerStud = PPS,
+				LightInfluence = 0,
+				AlwaysOnTop = true,
+				ResetOnSpawn = false,
+				ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+				Active = true,
+			}, nil)
+			surface3D.Parent = options.Parent or player:WaitForChild("PlayerGui")
+			root.Parent = surface3D
+			root.AnchorPoint = Vector2.new(0.5, 0.5)
+			root.Position = UDim2.fromScale(0.5, 0.5)
+			root.Size = UDim2.fromOffset(window.Width, window.Height)
+			scale.Scale = 1
+			grip.Visible = false
+			if cam then
+				panelCF = CFrame.lookAt((cam.CFrame * CFrame.new(0, 0, -panelDistance)).Position, cam.CFrame.Position)
+				panel.CFrame = panelCF
+			end
+			if not panelConnection then
+				panelConnection = RunService.RenderStepped:Connect(function(dt)
+					if not (window.Mode3D and panel) then
+						return
+					end
+					local camera = workspace.CurrentCamera
+					if not camera then
+						return
+					end
+					local target = CFrame.lookAt((camera.CFrame * CFrame.new(0, 0, -panelDistance)).Position, camera.CFrame.Position)
+					panelCF = panelCF and panelCF:Lerp(target, 1 - math.exp(-dt * 10)) or target
+					panel.CFrame = panelCF
+				end)
+				table.insert(window.Connections, panelConnection)
+			end
+		else
+			root.Parent = gui
+			root.AnchorPoint = Vector2.new(0.5, 0.5)
+			root.Position = UDim2.fromScale(0.5, 0.5)
+			root.Size = UDim2.fromOffset(window.Width, window.Height)
+			scale.Scale = fitScale()
+			if surface3D then
+				surface3D:Destroy()
+				surface3D = nil
+			end
+			if panel then
+				panel:Destroy()
+				panel = nil
+			end
+			grip.Visible = not window.DragLocked
+		end
+		task.delay(0.1, function()
+			moveIndicator(false)
+		end)
+	end
+
+	function window:Is3D()
+		return window.Mode3D
+	end
+
+	function window:GetKey()
+		return window.Key
+	end
+
 	if options.ToggleButton ~= false then
 		local spec = type(options.ToggleButton) == "table" and options.ToggleButton or {}
 		local fab = new("TextButton", {
@@ -3918,24 +4813,20 @@ function Library:CreateWindow(options)
 			AnchorPoint = Vector2.new(0.5, 0),
 			Position = UDim2.new(0.5, 0, 0, 18),
 			Size = UDim2.fromOffset(52, 52),
-			BackgroundColor3 = rgb(12, 18, 28),
-			BackgroundTransparency = 0.05,
+			BackgroundColor3 = WHITE,
+			BackgroundTransparency = 0,
 		}, gui)
 		corner(fab, PILL)
-		local fabStroke = new("UIStroke", { Thickness = 2.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, fab)
-		local gradient = new("UIGradient", {
-			Transparency = NumberSequence.new({
-				NumberSequenceKeypoint.new(0, 0),
-				NumberSequenceKeypoint.new(0.5, 0.9),
-				NumberSequenceKeypoint.new(1, 0),
-			}),
-		}, fabStroke)
+		local fillGradient = new("UIGradient", { Rotation = 45 }, fab)
 		themed(fab, function()
-			fabStroke.Color = Theme.Accent
+			local dark = rgb(12, 18, 28)
+			fillGradient.Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, dark),
+				ColorSequenceKeypoint.new(1, dark:Lerp(Theme.Accent, 0.5)),
+			})
 		end)
-		window:_Link(RunService.RenderStepped, function(dt)
-			gradient.Rotation = (gradient.Rotation + dt * 140) % 360
-		end)
+		spinGradient(fillGradient, 8)
+		gradientStroke(fab, 2.5, 0, 3.5)
 		local face = new("Frame", { Size = UDim2.fromScale(1, 1) }, fab)
 		if spec.Image then
 			imageView(face, spec.Image, { Radius = 26, Size = UDim2.new(1, -10, 1, -10), Position = UDim2.fromOffset(5, 5) })
@@ -3989,7 +4880,7 @@ function Library:CreateWindow(options)
 		window.Fab = {
 			Button = fab,
 			Update = function(state)
-				tween(fab, { BackgroundTransparency = state and 0.05 or 0 }, 0.2)
+				tween(fab, { BackgroundTransparency = state and 0.08 or 0 }, 0.2)
 			end,
 		}
 	end
@@ -4031,6 +4922,14 @@ function Library:CreateWindow(options)
 		if blur then
 			blur:Destroy()
 		end
+		if surface3D then
+			surface3D:Destroy()
+			surface3D = nil
+		end
+		if panel then
+			panel:Destroy()
+			panel = nil
+		end
 		gui:Destroy()
 		local index = table.find(Library.Windows, window)
 		if index then
@@ -4054,6 +4953,12 @@ function Library:CreateWindow(options)
 	end
 	if options.LockAll then
 		window:LockAll(true, options.LockReason)
+	end
+	if options.Changelog then
+		window:SetChangelog(options.Changelog)
+	end
+	if options.Mode3D then
+		window:Set3D(true)
 	end
 
 	if options.Intro == false then
