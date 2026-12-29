@@ -39765,6 +39765,11 @@ aa:SetLanguage(as.Language)
 function aa.CreateWindow(az,aA)
 local aB=a.load'ak'
 
+-- Accept both UDim2 and Vector2 for Config.Size
+if aA.Size and typeof(aA.Size)=="Vector2" then
+aA.Size=UDim2.fromOffset(aA.Size.X,aA.Size.Y)
+end
+
 if not am:IsStudio()and writefile then
 if not isfolder"LaufeyUI"then
 makefolder"LaufeyUI"
